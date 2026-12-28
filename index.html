@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Roxy connected apps</title>
+<style>
+:root{color-scheme:light dark;font:16px/1.5 system-ui,sans-serif}
+body{max-width:640px;margin:auto;padding:20px}
+input,select,textarea,button{box-sizing:border-box;width:100%;font:inherit;padding:10px;margin:6px 0}
+textarea{min-height:140px;font-family:ui-monospace,monospace}
+pre{white-space:pre-wrap;word-break:break-word;border-left:3px solid #7a5cff;padding-left:12px}
+[hidden]{display:none}
+</style>
+</head>
+<body>
+<h1>Roxy connected apps</h1>
+<div id="login">
+  <input id="email" type="email" placeholder="Email" autocomplete="username">
+  <input id="pass" type="password" placeholder="Password" autocomplete="current-password">
+  <button id="signin">Sign in</button>
+</div>
+<div id="app" hidden>
+  <p><a href="https://dashboard.composio.dev" target="_blank" rel="noopener">Connect or remove apps in Composio</a></p>
+  <label for="tool">Tool</label>
+  <select id="tool"></select>
+  <p id="desc"></p>
+  <label for="args">Details (JSON)</label>
+  <textarea id="args">{}</textarea>
+  <button id="run">Run tool</button>
+  <button id="confirm" hidden>Confirm and run</button>
+  <pre id="out" aria-live="polite"></pre>
+  <button id="hist">Show history</button>
+  <button id="signout">Sign out</button>
+</div>
+<p id="msg" role="status"></p>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const sb = supabase.createClient('https://vpgoodrdvnxzbbvfvpfy.supabase.co', 'sb_publishable_JpmGaozMJ_hbXxRAzlmqPg_RLv482bi')
+const $ = id => document.getElementById(id)
+let tools = [], pending = null
+
+async function call(body) {
+  const { data, error } = await sb.functions.invoke('composio', { body })
+  if (error) {
+    const detail = await error.context?.json?.().catch(() => null)
+    throw new Error(detail?.error || error.message)
+  }
+  return data
+}
+async function guard(button, fn) {
+  button.disabled = true
+  $('msg').textContent = 'Working…'
+  try { await fn(); $('msg').textContent = '' }
+  catch (e) { $('msg').textContent = e.message }
+  button.disabled = false
+}
+const show = x => $('out').textContent = JSON.stringify(x, null, 2)
+const reset = () => { pending = null; $('confirm').hidden = true }
+
+function pick() {
+  reset()
+  const t = tools.find(t => t.name === $('tool').value)
+  if (!t) return
+  $('desc').textContent = (t.description || '').slice(0, 300)
+  const s = t.inputSchema || {}
+  const blank = { string: '', array: [], object: {}, boolean: false, number: 0, integer: 0 }
+  $('args').value = JSON.stringify(Object.fromEntries((s.required || []).map(k => [k, blank[s.properties?.[k]?.type] ?? ''])), null, 2)
+}
+async function load() {
+  tools = (await call({ action: 'tools' })).tools.filter(t => !t.name.startsWith('COMPOSIO_REMOTE_'))
+  $('tool').replaceChildren(...tools.map(t => new Option(t.name, t.name)))
+  pick()
+}
+async function start() {
+  $('login').hidden = true
+  $('app').hidden = false
+  await guard($('run'), load)
+}
+
+$('signin').onclick = () => guard($('signin'), async () => {
+  const { error } = await sb.auth.signInWithPassword({ email: $('email').value, password: $('pass').value })
+  if (error) throw error
+  await start()
+})
+$('tool').onchange = pick
+$('args').oninput = reset
+$('run').onclick = () => guard($('run'), async () => {
+  reset()
+  const r = await call({ action: 'call', tool: $('tool').value, arguments: JSON.parse($('args').value) })
+  if (r.confirmationRequired) { pending = r.id; $('confirm').hidden = false }
+  show(r)
+})
+$('confirm').onclick = () => guard($('confirm'), async () => {
+  const id = pending
+  reset()
+  show(await call({ action: 'confirm', id }))
+})
+$('hist').onclick = () => guard($('hist'), async () => show(await call({ action: 'history' })))
+$('signout').onclick = async () => { await sb.auth.signOut(); location.reload() }
+sb.auth.getSession().then(({ data }) => data.session && start())
+</script>
+</body>
+</html>
